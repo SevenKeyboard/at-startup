@@ -18,17 +18,15 @@ namespace SevenKeyboard
         public static class HKCU
         {
             private const string KeyName = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            // Written by Task Manager and Settings; undocumented. See IsDisabledByWindows.
+            private const string ApprovedKeyName = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
             // Arguments are an already-quoted command line, not an array of arguments.
             // A null path uses the current process executable (not a DLL launched by dotnet).
             public static void Register(string valueName, string? fullPath = null, string commandLineArguments = "", bool overwrite = true)
             {
-                ArgumentException.ThrowIfNullOrEmpty(valueName);
-                if (valueName.Contains('\0'))
-                    throw new ArgumentException("Embedded null characters are not supported.", nameof(valueName));
-
-                fullPath ??= Environment.ProcessPath
-                    ?? throw new InvalidOperationException("The current executable path is unavailable.");
+                ValidateValueName(valueName);
+                fullPath = ResolvePath(fullPath);
                 if (fullPath.Length > 260)
                     return;
 
@@ -43,10 +41,7 @@ namespace SevenKeyboard
 
             public static void Unregister(string valueName)
             {
-                ArgumentException.ThrowIfNullOrEmpty(valueName);
-                if (valueName.Contains('\0'))
-                    throw new ArgumentException("Embedded null characters are not supported.", nameof(valueName));
-
+                ValidateValueName(valueName);
                 using RegistryKey? key = Registry.CurrentUser.OpenSubKey(KeyName, writable: true);
                 if (key is null)
                     return;
@@ -56,11 +51,8 @@ namespace SevenKeyboard
 
             public static bool IsRegistered(string valueName, string? fullPath = null, string commandLineArguments = "")
             {
-                ArgumentException.ThrowIfNullOrEmpty(valueName);
-                if (valueName.Contains('\0'))
-                    throw new ArgumentException("Embedded null characters are not supported.", nameof(valueName));
-
-                string commandLine = JoinCmdLine(fullPath, commandLineArguments);
+                ValidateValueName(valueName);
+                string commandLine = JoinCmdLine(ResolvePath(fullPath), commandLineArguments);
                 using RegistryKey? key = Registry.CurrentUser.OpenSubKey(KeyName);
                 if (key is null)
                     return false;
@@ -83,14 +75,42 @@ namespace SevenKeyboard
                 return true;
             }
 
-            private static string JoinCmdLine(string? fullPath, string commandLineArguments)
+            /// <summary>True when the entry is registered but the user turned it off in Task Manager or Settings.</summary>
+            /// <remarks>Registering again does not turn it back on. This only reads the flag: enabling is the user's choice.</remarks>
+            public static bool IsDisabledByWindows(string valueName)
+                => IsDisabledByWindows(Registry.CurrentUser, valueName);
+
+            // The root is a parameter so tests can use a temporary key instead of the real startup list.
+            internal static bool IsDisabledByWindows(RegistryKey root, string valueName)
+            {
+                ValidateValueName(valueName);
+                using RegistryKey? run = root.OpenSubKey(KeyName);
+                if (run?.GetValue(valueName) is null)
+                    return false;
+
+                // An odd first byte means disabled, an even one enabled. Firefox reads it the same way:
+                // https://searchfox.org/firefox-main/source/toolkit/modules/WindowsLaunchOnLogin.sys.mjs
+                using RegistryKey? approved = root.OpenSubKey(ApprovedKeyName);
+                return approved?.GetValue(valueName) is byte[] { Length: > 0 } state && (state[0] & 1) != 0;
+            }
+
+            private static void ValidateValueName(string valueName)
+            {
+                ArgumentException.ThrowIfNullOrEmpty(valueName);
+                if (valueName.Contains('\0'))
+                    throw new ArgumentException("Embedded null characters are not supported.", nameof(valueName));
+            }
+
+            private static string ResolvePath(string? fullPath)
+                => fullPath ?? Environment.ProcessPath
+                    ?? throw new InvalidOperationException("The current executable path is unavailable.");
+
+            private static string JoinCmdLine(string fullPath, string commandLineArguments)
             {
                 ArgumentNullException.ThrowIfNull(commandLineArguments);
                 if (commandLineArguments.Contains('\0'))
                     throw new ArgumentException("Embedded null characters are not supported.", nameof(commandLineArguments));
 
-                fullPath ??= Environment.ProcessPath
-                    ?? throw new InvalidOperationException("The current executable path is unavailable.");
                 if (fullPath.Contains('\0'))
                     throw new ArgumentException("Embedded null characters are not supported.", nameof(fullPath));
 
